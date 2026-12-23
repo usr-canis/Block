@@ -3,6 +3,7 @@ package dev.roadscope.inspector.data
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import java.util.Locale
 
 data class Reading(
     val key: String,
@@ -79,21 +80,89 @@ val investigatedItems = listOf(
     InvestigationItem("Android Auto", "Unknown protobuf fields / payloads", "Requires advanced access", "Only preserved when an authorized raw protocol capture is imported."),
 )
 
+/** A reading older than this is no longer shown as live. */
+const val LIVE_WINDOW_MS = 10_000L
+
+fun Reading.isLive(nowMs: Long, windowMs: Long = LIVE_WINDOW_MS): Boolean = nowMs - timestampMs < windowMs
+
+/**
+ * Builds a reading from a phone sensor or GPS value. [decimals] is the precision of the text value;
+ * coordinates need more than the default two, which would only be accurate to about a kilometre.
+ */
+fun phoneReading(
+    key: String,
+    label: String,
+    category: String,
+    value: Number,
+    unit: String,
+    timestampMs: Long,
+    accuracy: Int? = null,
+    source: String = "Phone sensors",
+    decimals: Int = 2,
+) = Reading(
+    key, label, category,
+    String.format(Locale.US, "%.${decimals}f", value.toDouble()), value.toDouble(), unit, source, timestampMs,
+    accuracy?.toFloat(),
+)
+
+/** Decimal places for latitude and longitude: about 0.1 m, finer than any phone GPS. */
+const val COORDINATE_DECIMALS = 6
+
+/** Android's sensor accuracy codes in plain words. */
+fun accuracyLabel(code: Float?): String = when (code?.toInt()) {
+    null -> "Not provided"
+    3 -> "High"
+    2 -> "Medium"
+    1 -> "Low"
+    0 -> "Unreliable"
+    else -> "No contact"
+}
+
+/** Time spent recording. It only runs while collection does, so time in the background is not counted. */
+class RecordingClock {
+    private var accumulatedMs = 0L
+    private var runningSinceMs: Long? = null
+
+    fun start(nowMs: Long) { accumulatedMs = 0; runningSinceMs = nowMs }
+    fun pause(nowMs: Long) { accumulatedMs = elapsedMs(nowMs); runningSinceMs = null }
+    fun resume(nowMs: Long) { if (runningSinceMs == null) runningSinceMs = nowMs }
+    fun reset() { accumulatedMs = 0; runningSinceMs = null }
+    fun elapsedMs(nowMs: Long): Long = accumulatedMs + (runningSinceMs?.let { (nowMs - it).coerceAtLeast(0) } ?: 0)
+}
+
+const val CSV_HEADER = "timestamp_ms,source,category,field,value,unit,accuracy,raw_json"
+
+fun csvRow(event: TelemetryEvent): String = listOf(
+    event.timestampMs.toString(), event.source, event.category, event.key,
+    event.value, event.unit, event.accuracy?.toString().orEmpty(), event.rawJson,
+).joinToString(",") { "\"${it.replace("\"", "\"\"")}\"" }
+
 fun eventJson(reading: Reading): String = buildString {
     val eventType = if (reading.source == "Phone GPS") "ANDROID_LOCATION_FIX" else "ANDROID_SENSOR_EVENT"
     append('{')
     append("\"timestamp\":").append(reading.timestampMs).append(',')
-    append("\"source\":\"").append(reading.source).append("\",")
+    append("\"source\":").append(jsonString(reading.source)).append(',')
     append("\"channel\":null,")
-    append("\"message_type\":\"").append(eventType).append("\",")
-    append("\"field\":\"").append(reading.key).append("\",")
-    append("\"label\":\"").append(reading.label).append("\",")
-    append("\"value\":\"").append(reading.value.replace("\\", "\\\\").replace("\"", "\\\""))
-        .append("\",")
-    reading.numericValue?.let { append("\"value_number\":").append(it).append(',') }
-    append("\"unit\":\"").append(reading.unit).append("\",")
-    append("\"category\":\"").append(reading.category).append("\"")
+    append("\"message_type\":").append(jsonString(eventType)).append(',')
+    append("\"field\":").append(jsonString(reading.key)).append(',')
+    append("\"label\":").append(jsonString(reading.label)).append(',')
+    append("\"value\":").append(jsonString(reading.value)).append(',')
+    // JSON has no NaN or Infinity; the text value still records what the sensor reported.
+    reading.numericValue?.takeIf { it.isFinite() }?.let { append("\"value_number\":").append(it).append(',') }
+    append("\"unit\":").append(jsonString(reading.unit)).append(',')
+    append("\"category\":").append(jsonString(reading.category))
     reading.accuracy?.let { append(",\"accuracy\":").append(it) }
     append(",\"raw_payload_hex\":null")
     append('}')
+}
+
+private fun jsonString(value: String): String = buildString {
+    append('"')
+    for (c in value) when {
+        c == '"' -> append("\\\"")
+        c == '\\' -> append("\\\\")
+        c < ' ' -> append("\\u%04x".format(c.code))
+        else -> append(c)
+    }
+    append('"')
 }

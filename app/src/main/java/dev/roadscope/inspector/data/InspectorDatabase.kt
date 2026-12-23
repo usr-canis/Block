@@ -22,6 +22,9 @@ interface TelemetryDao {
 
     @Query("SELECT COUNT(*) FROM telemetry_events")
     suspend fun count(): Long
+
+    @Query("DELETE FROM telemetry_events")
+    suspend fun deleteAll()
 }
 
 @Database(entities = [TelemetryEvent::class], version = 1, exportSchema = true)

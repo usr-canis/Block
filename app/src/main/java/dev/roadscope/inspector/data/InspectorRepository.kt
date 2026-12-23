@@ -9,12 +9,15 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
-import java.io.BufferedWriter
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicReference
 
-data class LiveEvent(val reading: Reading, val rawJson: String)
+/** [id] is unique per event: one sensor can report the same field twice within a millisecond. */
+data class LiveEvent(val id: Long, val reading: Reading, val rawJson: String)
 private data class PendingWrite(val event: TelemetryEvent)
 
 class InspectorRepository(context: Context) {
@@ -22,6 +25,9 @@ class InspectorRepository(context: Context) {
     private val dao = InspectorDatabase.get(appContext).telemetryDao()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeQueue = Channel<PendingWrite>(capacity = 2_048)
+    private val writeLock = Mutex()
+    /** Only touched on the main thread, where sensor and location callbacks arrive. */
+    private var nextEventId = 0L
     private val activeSession = AtomicReference<String?>(null)
 
     private val _fields = MutableStateFlow<Map<String, Reading>>(emptyMap())
@@ -45,46 +51,49 @@ class InspectorRepository(context: Context) {
 
     init {
         scope.launch {
-            _storedEventCount.value = dao.count()
+            writeLock.withLock { _storedEventCount.value = dao.count() }
             val batch = ArrayList<TelemetryEvent>(128)
-            while (true) {
-                val first = withTimeoutOrNull(800) { writeQueue.receive() }
-                if (first != null) batch += first.event
-                while (batch.size < 128) {
-                    val next = writeQueue.tryReceive().getOrNull() ?: break
-                    batch += next.event
-                }
-                if (batch.isNotEmpty()) {
-                    val toWrite = batch.toList()
-                    batch.clear()
+            for (first in writeQueue) {
+                batch += first.event
+                while (batch.size < 128) batch += writeQueue.tryReceive().getOrNull()?.event ?: break
+                writeLock.withLock {
                     try {
-                        dao.insertBatch(toWrite)
-                        _storedEventCount.value += toWrite.size
+                        dao.insertBatch(batch.toList())
+                        _storedEventCount.value += batch.size
                     } catch (_: Exception) {
-                        _droppedWrites.value += toWrite.size
+                        _droppedWrites.update { it + batch.size }
                     }
                 }
+                batch.clear()
             }
         }
     }
 
     fun start() = collector.start()
     fun stop() = collector.stop()
+
+    /** Ends collection for good; events already queued are still written. */
+    fun close() {
+        collector.stop()
+        writeQueue.close()
+    }
+
+    /** Removes every recorded event from this device. */
+    suspend fun deleteRecordings(): Result<Unit> = runCatching {
+        writeLock.withLock {
+            while (writeQueue.tryReceive().isSuccess) Unit
+            dao.deleteAll()
+            _storedEventCount.value = 0
+        }
+    }
+
     fun refreshLocation() = collector.refreshLocation()
     fun locationPermissionStatus() = collector.locationPermissionStatus()
     fun markLocationPermissionDenied() = collector.markLocationPermissionDenied()
 
-    fun setRecording(enabled: Boolean): Long? {
-        if (enabled) {
-            val session = System.currentTimeMillis().toString()
-            activeSession.set(session)
-            return session.toLongOrNull()
-        }
-        activeSession.set(null)
-        return null
+    fun setRecording(enabled: Boolean) {
+        activeSession.set(if (enabled) System.currentTimeMillis().toString() else null)
     }
-
-    fun isRecording() = activeSession.get() != null
 
     private fun accept(readings: List<Reading>) {
         if (readings.isEmpty()) return
@@ -95,7 +104,7 @@ class InspectorRepository(context: Context) {
         for (reading in readings) {
             updated[reading.key] = reading
             val json = eventJson(reading)
-            fresh += LiveEvent(reading, json)
+            fresh += LiveEvent(nextEventId++, reading, json)
             if (session != null) {
                 val event = TelemetryEvent(
                     sessionId = session,
@@ -110,18 +119,18 @@ class InspectorRepository(context: Context) {
                     accuracy = reading.accuracy,
                     rawJson = json,
                 )
-                if (writeQueue.trySend(PendingWrite(event)).isFailure) _droppedWrites.value++
+                if (writeQueue.trySend(PendingWrite(event)).isFailure) _droppedWrites.update { it + 1 }
             }
         }
         _fields.value = updated
         _events.value = (fresh.asReversed() + _events.value).take(300)
     }
 
-    suspend fun export(uri: Uri, format: ExportFormat): Result<Int> = runCatching {
-        val output = appContext.contentResolver.openOutputStream(uri)
+    suspend fun export(uri: Uri, format: ExportFormat): Result<Int> = runCatching { withContext(Dispatchers.IO) {
+        val output = appContext.contentResolver.openOutputStream(uri, "wt") // truncate when replacing a longer file
             ?: error("Could not open the selected destination")
         output.bufferedWriter().use { writer ->
-            if (format == ExportFormat.CSV) writer.appendLine("timestamp_ms,source,category,field,value,unit,accuracy,raw_json")
+            if (format == ExportFormat.CSV) writer.appendLine(CSV_HEADER)
             var afterId = 0L
             var total = 0
             while (true) {
@@ -134,13 +143,7 @@ class InspectorRepository(context: Context) {
                             writer.append(event.rawJson)
                         }
                         ExportFormat.JSONL -> writer.appendLine(event.rawJson)
-                        ExportFormat.CSV -> {
-                        val columns = listOf(
-                            event.timestampMs.toString(), event.source, event.category, event.key,
-                            event.value, event.unit, event.accuracy?.toString().orEmpty(), event.rawJson,
-                        )
-                        writer.appendLine(columns.joinToString(",") { csv(it) })
-                        }
+                        ExportFormat.CSV -> writer.appendLine(csvRow(event))
                     }
                     afterId = event.id
                     total++
@@ -153,11 +156,7 @@ class InspectorRepository(context: Context) {
             }
             total
         }
-    }
-
-    suspend fun readRecent(limit: Int = 500) = dao.recent(limit)
-
-    private fun csv(value: String) = "\"${value.replace("\"", "\"\"")}\""
+    } }
 }
 
 enum class ExportFormat(val mimeType: String, val extension: String) {

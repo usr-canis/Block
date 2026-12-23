@@ -48,6 +48,6 @@ No head unit or Android handset was attached to this build environment. Hardware
 
 ## Current release boundaries
 
-Implemented: foreground phone sensor and GPS collection, searchable live field list, per-field local history, timestamped bounded live event queue, Room persistence, event filtering/pause, JSONL/CSV file export, and a per-category availability view.
+Implemented: foreground phone sensor and GPS collection, searchable live field list, per-field local history, timestamped bounded live event queue, Room persistence, event filtering/pause, JSON/JSONL/CSV file export, and a per-category availability view.
 
 Not implemented: Android Auto protocol session, passive USB/wireless interception, raw protobuf capture/import, unknown-field preservation from AAP, background foreground-service recording, external OBD-II adapters, or official Car App host APIs. The build does not fabricate fields or send telemetry off-device.

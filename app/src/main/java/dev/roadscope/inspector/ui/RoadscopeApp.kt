@@ -5,41 +5,54 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.FactCheck
+import androidx.compose.material.icons.automirrored.outlined.ListAlt
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Sensors
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +63,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,7 +74,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.roadscope.inspector.data.InvestigationItem
 import dev.roadscope.inspector.data.Reading
+import dev.roadscope.inspector.data.accuracyLabel
 import dev.roadscope.inspector.data.investigatedItems
+import dev.roadscope.inspector.data.isLive
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -106,7 +125,7 @@ fun RoadscopeApp(
         }
         state.selectedField?.let { reading ->
             SensorDetail(
-                reading = reading,
+                reading = state.fields[reading.key] ?: reading,
                 history = state.histories[reading.key].orEmpty(),
                 timestamps = state.historyTimes[reading.key].orEmpty(),
                 onDismiss = { viewModel.selectField(null) },
@@ -134,29 +153,36 @@ private fun Header(recording: Boolean) {
 @Composable
 private fun BottomNavigation(selected: AppTab, onSelect: (AppTab) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().background(SurfaceDark).border(1.dp, Line).padding(horizontal = 8.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
+        Modifier.fillMaxWidth().background(SurfaceDark).border(1.dp, Line).navigationBarsPadding()
+            .padding(horizontal = 8.dp, vertical = 6.dp).selectableGroup(),
     ) {
         AppTab.entries.forEach { tab ->
             val active = selected == tab
             Column(
-                Modifier.clip(RoundedCornerShape(10.dp)).clickable { onSelect(tab) }.padding(horizontal = 12.dp, vertical = 7.dp),
+                Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                    .selectable(selected = active, role = Role.Tab) { onSelect(tab) }
+                    .heightIn(min = 48.dp).padding(vertical = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
             ) {
-                Text(tabIcon(tab), color = if (active) Mint else TextSoft, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                Text(tab.title, color = if (active) Mint else TextSoft, fontSize = 10.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
+                Icon(tabIcon(tab), contentDescription = null, tint = if (active) Mint else TextSoft, modifier = Modifier.size(20.dp))
+                Text(
+                    tab.title, color = if (active) Mint else TextSoft, fontSize = 12.sp,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
 }
 
 private fun tabIcon(tab: AppTab) = when (tab) {
-    AppTab.DASHBOARD -> "◫"
-    AppTab.DATA -> "⌁"
-    AppTab.EVENTS -> "≋"
-    AppTab.AVAILABILITY -> "◎"
+    AppTab.DASHBOARD -> Icons.Outlined.Speed
+    AppTab.DATA -> Icons.Outlined.Sensors
+    AppTab.EVENTS -> Icons.AutoMirrored.Outlined.ListAlt
+    AppTab.AVAILABILITY -> Icons.AutoMirrored.Outlined.FactCheck
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Dashboard(
     state: InspectorState,
@@ -166,10 +192,21 @@ private fun Dashboard(
     onExportJsonl: () -> Unit,
     onExportCsv: () -> Unit,
 ) {
+    var confirmDelete by remember { mutableStateOf(false) }
+    if (confirmDelete) AlertDialog(
+        onDismissRequest = { confirmDelete = false },
+        containerColor = SurfaceDark,
+        title = { Text("Delete recorded events?") },
+        text = { Text("${state.storedEvents} saved events are removed from this phone. Files you already exported are not affected. This cannot be undone.") },
+        confirmButton = { TextButton(onClick = { confirmDelete = false; viewModel.deleteRecordings() }) { Text("Delete", color = Coral) } },
+        dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel", color = Mint) } },
+    )
     val now = System.currentTimeMillis()
-    val speed = state.fields["location_speed"]
-    val latitude = state.fields["location_latitude"]
-    val longitude = state.fields["location_longitude"]
+    // An old value must not look like a current one, so stale readings are left out here.
+    fun live(key: String) = state.fields[key]?.takeIf { it.isLive(now) }
+    val speed = live("location_speed")
+    val latitude = live("location_latitude")
+    val longitude = live("location_longitude")
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 24.dp),
@@ -182,17 +219,17 @@ private fun Dashboard(
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(Modifier.weight(1.15f)) {
                     CardSurface {
-                        Text("GPS SPEED", color = TextSoft, fontSize = 10.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.Bold)
+                        Text("GPS SPEED", color = TextSoft, fontSize = 12.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(14.dp))
                         Row(verticalAlignment = Alignment.Bottom) {
                             Text(speed?.numericValue?.times(3.6)?.let { String.format(Locale.US, "%.0f", it) } ?: "—", fontSize = 44.sp, lineHeight = 48.sp, fontWeight = FontWeight.Light)
                             Spacer(Modifier.width(6.dp)); Text("km/h", color = TextSoft, fontSize = 12.sp, modifier = Modifier.padding(bottom = 7.dp))
                         }
-                        Text("PHONE GPS · NOT VEHICLE SPEED", color = TextSoft, fontSize = 8.sp, letterSpacing = .7.sp)
+                        Text("PHONE GPS · NOT VEHICLE SPEED", color = TextSoft, fontSize = 11.sp, letterSpacing = .7.sp)
                     }
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    MetricCard("LIVE FIELDS", state.fields.values.count { now - it.timestampMs < 10_000 }.toString(), "active · last 10 sec")
+                    MetricCard("LIVE FIELDS", state.fields.values.count { it.isLive(now) }.toString(), "active · last 10 sec")
                     MetricCard("EVENT RATE", "${state.eventsPerSecond}", "updates / sec")
                 }
             }
@@ -201,7 +238,7 @@ private fun Dashboard(
             CardSurface {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("ANDROID AUTO", color = TextSoft, fontSize = 10.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.Bold)
+                        Text("ANDROID AUTO", color = TextSoft, fontSize = 12.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(8.dp))
                         Text("Session not observable", fontSize = 16.sp, fontWeight = FontWeight.Medium)
                         Text("Android does not expose connection state to this app.", color = TextSoft, fontSize = 11.sp, lineHeight = 16.sp)
@@ -213,21 +250,21 @@ private fun Dashboard(
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 CardSurface(Modifier.weight(1f)) {
-                    Text("PHONE GPS", color = TextSoft, fontSize = 10.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.Bold)
+                    Text("PHONE GPS", color = TextSoft, fontSize = 12.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(11.dp))
-                    Text(if (latitude != null && longitude != null) "${latitude.value}°\n${longitude.value}°" else "No fix yet", fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.height(7.dp)); Text(state.locationStatus, color = TextSoft, fontSize = 10.sp)
-                    Text("Permission · ${state.locationPermissionStatus}", color = TextSoft, fontSize = 9.sp)
+                    Text(if (latitude != null && longitude != null) "${latitude.value}°\n${longitude.value}°" else if ("location_latitude" in state.fields) "No recent fix" else "No fix yet", fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(7.dp)); Text(state.locationStatus, color = TextSoft, fontSize = 12.sp)
+                    Text("Permission · ${state.locationPermissionStatus}", color = TextSoft, fontSize = 11.sp)
                     if (state.locationStatus.contains("permission", true)) {
-                        TextButton(onClick = onRequestLocation, contentPadding = PaddingValues(0.dp)) { Text("Allow location", color = Mint, fontSize = 11.sp) }
+                        TextButton(onClick = onRequestLocation, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Allow location", color = Mint, fontSize = 11.sp) }
                     }
                 }
                 CardSurface(Modifier.weight(1f)) {
-                    Text("MOTION", color = TextSoft, fontSize = 10.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.Bold)
+                    Text("MOTION", color = TextSoft, fontSize = 12.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(11.dp))
-                    val accel = listOf("accel_x", "accel_y", "accel_z").mapNotNull { state.fields[it] }
-                    Text(if (accel.size == 3) accel.joinToString("\n") { "${it.label.last()}   ${it.value} ${it.unit}" } else "Waiting for sensor", fontSize = 13.sp, lineHeight = 19.sp)
-                    Spacer(Modifier.height(7.dp)); Text("Phone-mounted sensors", color = TextSoft, fontSize = 10.sp)
+                    val accel = listOf("accel_x", "accel_y", "accel_z").mapNotNull(::live)
+                    Text(if (accel.size == 3) accel.joinToString("\n") { "${it.label.last()}   ${it.value} ${it.unit}" } else if (viewModel.hasAccelerometer()) "Waiting for sensor" else "No accelerometer on this phone", fontSize = 13.sp, lineHeight = 19.sp)
+                    Spacer(Modifier.height(7.dp)); Text("Phone-mounted sensors", color = TextSoft, fontSize = 12.sp)
                 }
             }
         }
@@ -235,10 +272,10 @@ private fun Dashboard(
             CardSurface {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(if (state.recording) "RECORDING SESSION" else "LOCAL RECORDING", color = TextSoft, fontSize = 10.sp, letterSpacing = 1.3.sp, fontWeight = FontWeight.Bold)
+                        Text(if (state.recording) "RECORDING SESSION" else "LOCAL RECORDING", color = TextSoft, fontSize = 12.sp, letterSpacing = 1.3.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(6.dp))
                         Text(if (state.recording) formatDuration(state.recordingDurationMs) else "Stopped", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                        Text("${state.storedEvents} saved  ·  ${state.droppedEvents} dropped", color = TextSoft, fontSize = 10.sp)
+                        Text("${state.storedEvents} saved  ·  ${state.droppedEvents} dropped", color = TextSoft, fontSize = 12.sp)
                     }
                     Button(
                         onClick = viewModel::toggleRecording,
@@ -247,28 +284,33 @@ private fun Dashboard(
                     ) { Text(if (state.recording) "Stop" else "Record", fontWeight = FontWeight.Bold) }
                 }
                 Spacer(Modifier.height(11.dp))
-                Text("Data stays on this device. Sensors pause when you leave the app.", color = TextSoft, fontSize = 10.sp)
+                Text("Data stays on this device. Sensors and the timer pause when you leave the app.", color = TextSoft, fontSize = 12.sp)
             }
         }
         item {
             Column {
                 SectionEyebrow("LATEST PHONE EVENTS")
-                state.events.take(3).forEach { EventRow(it, compact = true) }
+                state.events.take(3).forEach { EventRow(it, compact = true); Spacer(Modifier.height(6.dp)) }
                 if (state.events.isEmpty()) Text("No sensor updates received yet.", color = TextSoft, fontSize = 12.sp)
             }
         }
         item {
             Column {
+                val hasData = state.storedEvents > 0
                 SectionEyebrow("EXPORT RECORDINGS")
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(onClick = onExportJson, shape = RoundedCornerShape(9.dp)) { Text("JSON", color = Mint, fontSize = 11.sp) }
-                    OutlinedButton(onClick = onExportJsonl, shape = RoundedCornerShape(9.dp)) { Text("JSONL", color = Mint, fontSize = 11.sp) }
-                    OutlinedButton(onClick = onExportCsv, shape = RoundedCornerShape(9.dp)) { Text("Export CSV", color = Mint, fontSize = 11.sp) }
+                if (!hasData) Text("Nothing recorded yet. Press Record to save events you can export.", color = TextSoft, fontSize = 12.sp, lineHeight = 17.sp)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    listOf("JSON" to onExportJson, "JSONL" to onExportJsonl, "CSV" to onExportCsv).forEach { (label, export) ->
+                        OutlinedButton(onClick = export, enabled = hasData, shape = RoundedCornerShape(9.dp)) { Text(label, fontSize = 13.sp) }
+                    }
+                }
+                if (hasData) TextButton(onClick = { confirmDelete = true }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                    Text("Delete recorded events", color = Coral, fontSize = 13.sp)
                 }
             }
         }
         item {
-            Text("USE ONLY WHILE PARKED", color = Coral, fontSize = 9.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.Bold)
+            Text("USE ONLY WHILE PARKED", color = Coral, fontSize = 11.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -284,7 +326,11 @@ private fun DataExplorer(state: InspectorState, viewModel: InspectorViewModel) {
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
             val visible = state.fields.values.filter { it.label.contains(state.search, true) || it.category.contains(state.search, true) }
                 .sortedWith(compareBy<Reading>({ it.category }, { it.label }))
-            if (visible.isEmpty()) item { EmptyNotice("Waiting for real sensor readings", "Grant location access and keep this screen open to observe your phone sensors.") }
+            if (visible.isEmpty()) item { EmptyNotice(
+                if (state.search.isBlank()) "Waiting for real sensor readings" else "No matching fields",
+                if (state.search.isBlank()) "Keep this screen open. Motion sensors need no permission; GPS fields need location access."
+                else "Nothing observed so far matches “${state.search}”. Try a category such as Motion or Location.",
+            ) }
             val grouped = visible.groupBy { it.category }
             grouped.forEach { (category, fields) ->
                 item(key = "header-$category") { SectionEyebrow(category.uppercase(Locale.US)) }
@@ -303,16 +349,16 @@ private fun FieldRow(reading: Reading, onClick: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Text(reading.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(4.dp))
-            Text("${reading.source}  ·  ${formatTime(reading.timestampMs)}", fontSize = 10.sp, color = TextSoft)
+            Text("${reading.source}  ·  ${formatTime(reading.timestampMs)}", fontSize = 12.sp, color = TextSoft)
         }
         Column(horizontalAlignment = Alignment.End) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                val isLive = System.currentTimeMillis() - reading.timestampMs < 10_000
-                StatusPill(if (isLive) "LIVE" else "WAITING", if (isLive) Mint else Amber)
+                val isLive = reading.isLive(System.currentTimeMillis())
+                StatusPill(if (isLive) "LIVE" else "NOT RECENT", if (isLive) Mint else Amber)
             }
             Spacer(Modifier.height(5.dp))
-            Text(reading.value, fontSize = 16.sp, color = if (System.currentTimeMillis() - reading.timestampMs < 10_000) Mint else TextSoft, fontWeight = FontWeight.Medium)
-            Text(reading.unit, fontSize = 10.sp, color = TextSoft)
+            Text(reading.value, fontSize = 16.sp, color = if (reading.isLive(System.currentTimeMillis())) Mint else TextSoft, fontWeight = FontWeight.Medium)
+            Text(reading.unit, fontSize = 12.sp, color = TextSoft)
         }
     }
 }
@@ -330,28 +376,32 @@ private fun EventViewer(state: InspectorState, viewModel: InspectorViewModel) {
         Spacer(Modifier.height(10.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
             val filtered = events.filter { it.reading.label.contains(state.eventFilter, true) || it.reading.source.contains(state.eventFilter, true) }
-            if (filtered.isEmpty()) item { EmptyNotice("No matching events", "Events are recorded only from sensors actually observed on this phone.") }
-            items(filtered, key = { "${it.reading.key}-${it.reading.timestampMs}" }) { EventRow(it, compact = false) }
+            if (filtered.isEmpty()) item {
+                if (state.eventFilter.isBlank()) EmptyNotice("No events yet", "Events appear here as this phone's own sensors report them.")
+                else EmptyNotice("No matching events", "None of the latest events match “${state.eventFilter}”.")
+            }
+            items(filtered, key = { it.id }) { EventRow(it, compact = false) }
         }
     }
 }
 
 @Composable
 private fun EventRow(event: dev.roadscope.inspector.data.LiveEvent, compact: Boolean) {
-    var expanded by remember(event.reading.key, event.reading.timestampMs) { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).background(SurfaceDark).clickable { expanded = !expanded }.padding(12.dp)) {
+    var expanded by remember(event.id) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).background(SurfaceDark)
+        .then(if (compact) Modifier else Modifier.clickable(onClickLabel = if (expanded) "Hide JSON" else "Show JSON") { expanded = !expanded }).padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(formatTime(event.reading.timestampMs), color = TextSoft, fontSize = 9.sp, modifier = Modifier.width(58.dp))
+            Text(formatTime(event.reading.timestampMs), color = TextSoft, fontSize = 11.sp, modifier = Modifier.padding(end = 10.dp))
             Column(Modifier.weight(1f)) {
-                Text(event.reading.label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                Text("${event.reading.source}  ·  ${event.reading.category}", color = TextSoft, fontSize = 9.sp)
+                Text(event.reading.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text("${event.reading.source}  ·  ${event.reading.category}", color = TextSoft, fontSize = 11.sp)
             }
             Text("${event.reading.value} ${event.reading.unit}", color = Mint, fontSize = 11.sp, fontWeight = FontWeight.Medium)
         }
         if (expanded && !compact) {
-            Spacer(Modifier.height(10.dp)); Text("JSON", color = TextSoft, fontSize = 9.sp, letterSpacing = 1.sp)
-            Text(event.rawJson, color = Mint, fontSize = 9.sp, lineHeight = 14.sp)
-            Spacer(Modifier.height(6.dp)); Text("Raw protocol bytes: unavailable for phone sensor events", color = TextSoft, fontSize = 9.sp)
+            Spacer(Modifier.height(10.dp)); Text("JSON", color = TextSoft, fontSize = 11.sp, letterSpacing = 1.sp)
+            Text(event.rawJson, color = Mint, fontSize = 11.sp, lineHeight = 16.sp)
+            Spacer(Modifier.height(6.dp)); Text("Raw protocol bytes: unavailable for phone sensor events", color = TextSoft, fontSize = 11.sp)
         }
     }
 }
@@ -396,7 +446,7 @@ private fun AvailabilityScreen(state: InspectorState, viewModel: InspectorViewMo
                 CardSurface {
                     Text("Verified boundary", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     Spacer(Modifier.height(6.dp))
-                    Text("A normal app cannot observe Google Android Auto's authenticated session. Protocol diagnostics require an authorized head-unit capture or control of a compatible head-unit session.", color = TextSoft, fontSize = 10.sp, lineHeight = 15.sp)
+                    Text("A normal app cannot observe Google Android Auto's authenticated session. Protocol diagnostics require an authorized head-unit capture or control of a compatible head-unit session.", color = TextSoft, fontSize = 12.sp, lineHeight = 17.sp)
                 }
             }
         }
@@ -426,11 +476,9 @@ private fun locationStatus(state: InspectorState): String = when {
 @Composable
 private fun AvailabilityRow(item: InvestigationItem) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).background(SurfaceDark).padding(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(item.name, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            StatusPill(item.status.uppercase(Locale.US), statusColor(item.status))
-        }
-        Spacer(Modifier.height(5.dp)); Text(item.note, color = TextSoft, fontSize = 9.sp, lineHeight = 14.sp)
+        Text(item.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(5.dp)); StatusPill(item.status.uppercase(Locale.US), statusColor(item.status))
+        Spacer(Modifier.height(5.dp)); Text(item.note, color = TextSoft, fontSize = 11.sp, lineHeight = 16.sp)
     }
 }
 
@@ -444,12 +492,12 @@ private fun SensorDetail(reading: Reading, history: List<Float>, timestamps: Lis
         containerColor = SurfaceDark,
         title = { Text(reading.label, fontWeight = FontWeight.SemiBold) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(reading.value, color = Mint, fontSize = 34.sp, fontWeight = FontWeight.Light)
                     Spacer(Modifier.width(8.dp)); Text(reading.unit, color = TextSoft, fontSize = 12.sp, modifier = Modifier.padding(bottom = 5.dp))
                 }
-                Text("${reading.source} · ${reading.category}", color = TextSoft, fontSize = 10.sp)
+                Text("${reading.source} · ${reading.category}", color = TextSoft, fontSize = 12.sp)
                 Spacer(Modifier.height(14.dp))
                 if (history.size > 1) HistoryChart(history) else EmptyNotice("Collecting history", "Keep the app open to build a local sample history.")
                 Spacer(Modifier.height(12.dp))
@@ -457,7 +505,7 @@ private fun SensorDetail(reading: Reading, history: List<Float>, timestamps: Lis
                 DetailStat("AVERAGE", avg?.let { "${formatNumber(it)} ${reading.unit}" } ?: "—")
                 DetailStat("UPDATE RATE", rate?.let { "${formatNumber(it)} / sec · recent samples" } ?: "Estimating")
                 DetailStat("LAST UPDATE", formatTimestamp(reading.timestampMs))
-                DetailStat("ACCURACY", reading.accuracy?.let { "sensor accuracy code $it" } ?: "Not provided")
+                DetailStat("ACCURACY", accuracyLabel(reading.accuracy))
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done", color = Mint) } },
@@ -485,17 +533,17 @@ private fun HistoryChart(values: List<Float>) {
 @Composable
 private fun DetailStat(label: String, value: String) {
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, color = TextSoft, fontSize = 9.sp, letterSpacing = .7.sp, modifier = Modifier.weight(1f))
-        Text(value, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+        Text(label, color = TextSoft, fontSize = 11.sp, letterSpacing = .7.sp, modifier = Modifier.weight(1f))
+        Text(value, fontSize = 12.sp, fontWeight = FontWeight.Medium)
     }
 }
 
 @Composable
 private fun MetricCard(label: String, value: String, detail: String) {
     CardSurface {
-        Text(label, color = TextSoft, fontSize = 9.sp, letterSpacing = 1.1.sp, fontWeight = FontWeight.Bold)
+        Text(label, color = TextSoft, fontSize = 11.sp, letterSpacing = 1.1.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp)); Text(value, fontSize = 24.sp, lineHeight = 25.sp, color = Mint, fontWeight = FontWeight.Light)
-        Text(detail, fontSize = 9.sp, color = TextSoft)
+        Text(detail, fontSize = 11.sp, color = TextSoft)
     }
 }
 
@@ -508,24 +556,26 @@ private fun CardSurface(modifier: Modifier = Modifier, content: @Composable Colu
 private fun StatusPill(text: String, color: Color) {
     Row(Modifier.clip(CircleShape).background(color.copy(alpha = .1f)).padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(5.dp).clip(CircleShape).background(color)); Spacer(Modifier.width(5.dp))
-        Text(text, color = color, fontSize = 8.sp, letterSpacing = .5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(text, color = color, fontSize = 11.sp, letterSpacing = .5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
 private fun SectionEyebrow(text: String) {
-    Text(text, color = TextSoft, fontSize = 9.sp, letterSpacing = 1.3.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 8.dp))
+    Text(text, color = TextSoft, fontSize = 11.sp, letterSpacing = 1.3.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 8.dp))
 }
 
 @Composable
 private fun SearchBox(value: String, onValueChange: (String) -> Unit, placeholder: String) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).background(SurfaceDark).padding(horizontal = 12.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("⌕", color = TextSoft, fontSize = 17.sp); Spacer(Modifier.width(8.dp))
-        Box(Modifier.weight(1f)) {
-            if (value.isEmpty()) Text(placeholder, color = TextSoft, fontSize = 12.sp)
-            BasicTextField(value, onValueChange, singleLine = true, textStyle = androidx.compose.ui.text.TextStyle(color = TextMain, fontSize = 12.sp), modifier = Modifier.fillMaxWidth())
-        }
-        if (value.isNotEmpty()) Text("×", color = TextSoft, fontSize = 16.sp, modifier = Modifier.clickable { onValueChange("") })
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(9.dp)).background(SurfaceDark).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Outlined.Search, contentDescription = null, tint = TextSoft, modifier = Modifier.size(20.dp)); Spacer(Modifier.width(8.dp))
+        BasicTextField(
+            value, onValueChange, singleLine = true,
+            textStyle = androidx.compose.ui.text.TextStyle(color = TextMain, fontSize = 14.sp), cursorBrush = SolidColor(Mint),
+            modifier = Modifier.weight(1f).semantics { contentDescription = placeholder },
+            decorationBox = { field -> Box { if (value.isEmpty()) Text(placeholder, color = TextSoft, fontSize = 14.sp); field() } },
+        )
+        if (value.isNotEmpty()) IconButton(onClick = { onValueChange("") }) { Icon(Icons.Outlined.Close, "Clear search", tint = TextSoft, modifier = Modifier.size(18.dp)) }
     }
 }
 
@@ -533,7 +583,7 @@ private fun SearchBox(value: String, onValueChange: (String) -> Unit, placeholde
 private fun EmptyNotice(title: String, detail: String) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(SurfaceDark).padding(16.dp)) {
         Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(4.dp)); Text(detail, color = TextSoft, fontSize = 10.sp, lineHeight = 15.sp)
+        Spacer(Modifier.height(4.dp)); Text(detail, color = TextSoft, fontSize = 12.sp, lineHeight = 17.sp)
     }
 }
 

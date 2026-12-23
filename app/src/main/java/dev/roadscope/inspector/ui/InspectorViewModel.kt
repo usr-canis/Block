@@ -8,7 +8,7 @@ import dev.roadscope.inspector.data.ExportFormat
 import dev.roadscope.inspector.data.InspectorRepository
 import dev.roadscope.inspector.data.LiveEvent
 import dev.roadscope.inspector.data.Reading
-import dev.roadscope.inspector.data.TelemetryEvent
+import dev.roadscope.inspector.data.RecordingClock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,7 +21,6 @@ data class InspectorState(
     val fields: Map<String, Reading> = emptyMap(),
     val events: List<LiveEvent> = emptyList(),
     val recording: Boolean = false,
-    val recordingSinceMs: Long? = null,
     val recordingDurationMs: Long = 0,
     val observedEvents: Long = 0,
     val eventsPerSecond: Long = 0,
@@ -43,6 +42,7 @@ class InspectorViewModel(application: Application) : AndroidViewModel(applicatio
     private val repository = InspectorRepository(application)
     private val _state = MutableStateFlow(InspectorState())
     val state = _state.asStateFlow()
+    private val clock = RecordingClock()
     private var foreground = false
     private var previousObserved = 0L
     private var previousFields: Map<String, Long> = emptyMap()
@@ -70,11 +70,10 @@ class InspectorViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             while (true) {
                 val observed = repository.observedCount.value
-                val recordingSince = _state.value.recordingSinceMs
                 _state.value = _state.value.copy(
                     observedEvents = observed,
                     eventsPerSecond = observed - previousObserved,
-                    recordingDurationMs = recordingSince?.let { System.currentTimeMillis() - it } ?: 0,
+                    recordingDurationMs = clock.elapsedMs(System.currentTimeMillis()),
                     locationPermissionStatus = repository.locationPermissionStatus(),
                 )
                 previousObserved = observed
@@ -84,21 +83,27 @@ class InspectorViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun onForeground() {
-        if (!foreground) { foreground = true; repository.start() }
+        if (foreground) return
+        foreground = true
+        if (_state.value.recording) clock.resume(System.currentTimeMillis())
+        repository.start()
     }
 
     fun onBackground() {
         foreground = false
+        clock.pause(System.currentTimeMillis())
         repository.stop()
     }
+
+    override fun onCleared() = repository.close()
 
     fun selectTab(tab: AppTab) { _state.value = _state.value.copy(tab = tab, selectedField = null) }
     fun toggleRecording() {
         val enabled = !_state.value.recording
-        val timestamp = repository.setRecording(enabled)
+        repository.setRecording(enabled)
+        if (enabled) clock.start(System.currentTimeMillis()) else clock.reset()
         _state.value = _state.value.copy(
             recording = enabled,
-            recordingSinceMs = if (enabled) timestamp else null,
             recordingDurationMs = 0,
             message = if (enabled) "Recording started on this device" else "Recording stopped",
         )
@@ -124,7 +129,12 @@ class InspectorViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    suspend fun recentEvents(): List<TelemetryEvent> = repository.readRecent()
+    fun deleteRecordings() {
+        viewModelScope.launch {
+            val done = repository.deleteRecordings().isSuccess
+            _state.value = _state.value.copy(message = if (done) "Recorded events deleted" else "Could not delete recorded events")
+        }
+    }
 
     fun locationPermissionDenied() {
         repository.markLocationPermissionDenied()

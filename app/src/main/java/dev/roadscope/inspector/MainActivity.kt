@@ -1,7 +1,10 @@
 package dev.roadscope.inspector
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -34,14 +37,20 @@ class MainActivity : ComponentActivity() {
         setContent {
             RoadscopeApp(
                 viewModel = viewModel,
-                onRequestLocation = {
-                    locationPermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-                },
+                onRequestLocation = ::requestLocation,
                 onExportJson = { jsonArrayExport.launch("roadscope-session.json") },
                 onExportJsonl = { jsonExport.launch("roadscope-session.jsonl") },
                 onExportCsv = { csvExport.launch("roadscope-session.csv") },
             )
         }
+    }
+
+    private fun requestLocation() {
+        // After a final "Don't allow" Android no longer shows the dialog, so the button would do nothing.
+        val blocked = viewModel.state.value.locationPermissionStatus == "Denied" &&
+            !shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (blocked) startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+        else locationPermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
     }
 
     override fun onStart() { super.onStart(); viewModel.onForeground() }
